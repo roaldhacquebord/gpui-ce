@@ -3093,14 +3093,16 @@ pub enum LinuxWindowBackground {
 }
 
 /// The background appearance of a web window, set through
-/// [`WindowOptions::web_window_background`]. Web windows are always opaque at
-/// the platform level.
+/// [`WindowOptions::web_window_background`].
 #[cfg(target_family = "wasm")]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum WebWindowBackground {
-    /// The window background is always opaque.
+    /// Nothing behind the window's canvas shows through it.
     #[default]
     Opaque,
+    /// The page behind the window's canvas shows through wherever nothing is
+    /// drawn. Needs WebGPU: under WebGL2 the window stays opaque.
+    Transparent,
 }
 
 #[cfg(target_os = "macos")]
@@ -3143,6 +3145,7 @@ impl From<WebWindowBackground> for WindowBackgroundAppearance {
     fn from(background: WebWindowBackground) -> Self {
         match background {
             WebWindowBackground::Opaque => Self::Opaque,
+            WebWindowBackground::Transparent => Self::Transparent,
         }
     }
 }
@@ -3196,6 +3199,10 @@ mod platform_window_background_tests {
         assert_eq!(
             WindowBackgroundAppearance::from(WebWindowBackground::Opaque),
             WindowBackgroundAppearance::Opaque
+        );
+        assert_eq!(
+            WindowBackgroundAppearance::from(WebWindowBackground::Transparent),
+            WindowBackgroundAppearance::Transparent
         );
     }
 }

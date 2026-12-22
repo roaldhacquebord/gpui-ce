@@ -43,7 +43,8 @@ impl RenderTarget {
                         adapter.get_info().name
                     )
                 })?;
-                let (transparent, opaque) = select_alpha_modes(&capabilities.alpha_modes)
+                let backend = adapter.get_info().backend;
+                let (transparent, opaque) = select_alpha_modes(backend, &capabilities.alpha_modes)
                     .ok_or_else(|| {
                         anyhow::anyhow!(
                             "surface reports no alpha modes for adapter {:?}",
@@ -231,8 +232,17 @@ fn clamped_size(size: Size<DevicePixels>, maximum: u32) -> (u32, u32) {
 
 /// The supported alpha modes for transparent and opaque windows, in that order.
 fn select_alpha_modes(
+    backend: wgpu::Backend,
     supported: &[wgpu::CompositeAlphaMode],
 ) -> Option<(wgpu::CompositeAlphaMode, wgpu::CompositeAlphaMode)> {
+    // WGPU's WebGPU backend reports only Opaque, although configuring the
+    // canvas with PreMultiplied works.
+    if backend == wgpu::Backend::BrowserWebGpu {
+        return Some((
+            wgpu::CompositeAlphaMode::PreMultiplied,
+            wgpu::CompositeAlphaMode::Opaque,
+        ));
+    }
     // A non-opaque CAMetalLayer, which WGPU's Metal backend reports as
     // PostMultiplied, composites what gpui draws there as it does with Metal.
     #[cfg(target_os = "macos")]
@@ -285,7 +295,7 @@ mod tests {
             wgpu::CompositeAlphaMode::PostMultiplied,
         ];
         assert_eq!(
-            select_alpha_modes(&metal),
+            select_alpha_modes(wgpu::Backend::Metal, &metal),
             Some((
                 wgpu::CompositeAlphaMode::PostMultiplied,
                 wgpu::CompositeAlphaMode::Opaque,
@@ -298,21 +308,42 @@ mod tests {
         use wgpu::CompositeAlphaMode::{Inherit, Opaque, PostMultiplied, PreMultiplied};
 
         assert_eq!(
-            select_alpha_modes(&[PostMultiplied, Opaque, PreMultiplied]),
+            select_alpha_modes(
+                wgpu::Backend::Metal,
+                &[PostMultiplied, Opaque, PreMultiplied]
+            ),
             Some((PreMultiplied, Opaque)),
         );
-        assert_eq!(select_alpha_modes(&[Inherit]), Some((Inherit, Inherit)));
+        assert_eq!(
+            select_alpha_modes(wgpu::Backend::Metal, &[Inherit]),
+            Some((Inherit, Inherit))
+        );
         // Neither opaque preference is offered, so opaque windows take the
         // first mode the surface supports.
         assert_eq!(
-            select_alpha_modes(&[PostMultiplied]),
+            select_alpha_modes(wgpu::Backend::Metal, &[PostMultiplied]),
             Some((PostMultiplied, PostMultiplied)),
         );
     }
 
     #[test]
+    fn webgpu_canvases_can_be_see_through() {
+        use wgpu::CompositeAlphaMode::{Opaque, PreMultiplied};
+
+        // What WGPU reports for a canvas under WebGPU, and under WebGL2.
+        assert_eq!(
+            select_alpha_modes(wgpu::Backend::BrowserWebGpu, &[Opaque]),
+            Some((PreMultiplied, Opaque)),
+        );
+        assert_eq!(
+            select_alpha_modes(wgpu::Backend::Gl, &[Opaque]),
+            Some((Opaque, Opaque)),
+        );
+    }
+
+    #[test]
     fn no_alpha_modes_select_nothing() {
-        assert_eq!(select_alpha_modes(&[]), None);
+        assert_eq!(select_alpha_modes(wgpu::Backend::Metal, &[]), None);
     }
 
     #[test]
