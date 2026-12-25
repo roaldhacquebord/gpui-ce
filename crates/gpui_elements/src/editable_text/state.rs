@@ -77,6 +77,9 @@ pub struct EditableTextState {
     history: Option<EditableTextHistory>,
     accessibility_text_metrics: AccessibilityTextMetrics,
 
+    /// Set by an edit, whose caret has no position until the text is shaped again.
+    caret_needs_scroll: bool,
+
     pub(super) layout_data: EditableTextLayoutResult,
 }
 
@@ -174,6 +177,8 @@ impl EditableTextState {
             // TODO: what is the best way to give users access to configure this via element
             history: Some(EditableTextHistory::default()),
             accessibility_text_metrics,
+
+            caret_needs_scroll: false,
 
             layout_data: EditableTextLayoutResult::default(),
         }
@@ -309,6 +314,7 @@ impl AccessibilityTextMetrics {
 impl EditableTextState {
     fn replace_storage_range(&mut self, range: Range<usize>, text: &str) {
         self.storage.replace_range(range, text);
+        self.caret_needs_scroll = true;
         self.accessibility_text_metrics
             .refresh(self.storage.content_utf8());
     }
@@ -602,6 +608,17 @@ impl EditableTextState {
             offset.y = offset.y.clamp(Pixels::ZERO, content_size.height);
             self.layout_data.next_scroll_offset = Some(offset);
         }
+    }
+
+    /// Returns the offset that brings the caret into view after an edit, if it is out of view.
+    /// The edited text has to be shaped and `scroll_bounds` up to date.
+    pub(super) fn take_scroll_after_edit(&mut self, is_focused: bool) -> Option<Point<Pixels>> {
+        if !std::mem::take(&mut self.caret_needs_scroll) || !is_focused {
+            return None;
+        }
+
+        self.scroll_to_caret();
+        self.layout_data.next_scroll_offset.take()
     }
 
     /// Moves the caret to `caret_pos`, a UTF-8 byte offset. Clears the selection.
@@ -949,7 +966,6 @@ impl EditableTextState {
             .push(dst, inverse);
         self.set_selection(selection);
 
-        self.scroll_to_caret();
         self.emit_text_changed(cx);
         cx.notify();
     }

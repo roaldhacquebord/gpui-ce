@@ -426,7 +426,7 @@ impl Element for EditableTextElement {
             .update(cx, |caret, cx| caret.update_focus(is_focused, cx));
         window.set_focus_handle(&focus_handle, cx);
 
-        let prepaint = self.interactivity.prepaint(
+        let mut prepaint = self.interactivity.prepaint(
             global_id,
             inspector_id,
             bounds,
@@ -463,6 +463,17 @@ impl Element for EditableTextElement {
                 }
             },
         );
+
+        let scroll_after_edit = request_layout.state.update(cx, |state, _cx| {
+            let offset = state.take_scroll_after_edit(is_focused)?;
+            state.layout_data.scroll_bounds.origin = offset;
+            Some(offset)
+        });
+        if let Some(offset) = scroll_after_edit {
+            self.interactivity
+                .set_scroll_offset(global_id, window, -offset);
+            prepaint.scroll_offset = -offset;
+        }
 
         let state = request_layout.state.read(cx);
         let accessibility = window.is_a11y_active().then(|| {
@@ -1542,6 +1553,118 @@ mod tests {
         fixture.down(position);
         fixture.assert_selection(3, 3);
         fixture.up(3);
+    }
+
+    fn type_text(fixture: &mut BidiInputFixture, text: &str) {
+        for character in text.chars() {
+            let input = fixture.input.clone();
+            fixture
+                .cx
+                .update_window(fixture.window.into(), |_view, window, cx| {
+                    let focus_handle = input.read(cx).focus_handle(cx);
+                    window.focus(&focus_handle, cx);
+                    input.update(cx, |state, cx| {
+                        state.replace_text_in_range(None, &character.to_string(), window, cx);
+                    });
+                })
+                .unwrap();
+            fixture.cx.run_until_parked();
+        }
+    }
+
+    /// The scroll offset, having checked that the caret is drawn inside the field.
+    fn scroll_with_caret_in_view(fixture: &mut BidiInputFixture) -> Point<Pixels> {
+        let window = fixture.window.into();
+        let caret = only_quad(&mut fixture.cx, window, CARET_COLOR);
+        let field = only_quad(&mut fixture.cx, window, INPUT_COLOR);
+        assert!(
+            caret.left() >= field.left()
+                && caret.right() <= field.right()
+                && caret.top() >= field.top()
+                && caret.top() < field.bottom(),
+            "caret={caret:?}, field={field:?}"
+        );
+
+        fixture
+            .cx
+            .update(|cx| fixture.input.read(cx).layout_data.scroll_bounds.origin)
+    }
+
+    #[test]
+    fn edits_keep_the_caret_in_view() {
+        for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+            let mut fixture =
+                BidiInputFixture::new_with_direction("", 8., 120., false, 1., direction);
+
+            for _ in 0..4 {
+                type_text(&mut fixture, "much wider ");
+                scroll_with_caret_in_view(&mut fixture);
+            }
+
+            fixture.update_input(|state, cx| state.move_to(0, cx));
+            scroll_with_caret_in_view(&mut fixture);
+            fixture.update_input(|state, cx| state.emplace("once more much wider", cx));
+            scroll_with_caret_in_view(&mut fixture);
+        }
+
+        let mut fixture = BidiInputFixture::new("", 8., 120., false, 1.);
+        type_text(&mut fixture, "much wider than the field");
+        assert!(scroll_with_caret_in_view(&mut fixture).x > Pixels::ZERO);
+
+        fixture.update_input(|state, cx| state.move_to(0, cx));
+        assert_eq!(
+            scroll_with_caret_in_view(&mut fixture),
+            Point::default(),
+            "the start is back in view"
+        );
+
+        fixture.update_input(|state, cx| state.move_to(state.as_str().len(), cx));
+        while fixture
+            .cx
+            .update(|cx| fixture.input.read(cx).as_str().len() > 4)
+        {
+            fixture.update_input(|state, cx| {
+                state.delete_linear(
+                    NavigationDirection::Back,
+                    crate::editable_text::TextBoundary::Cluster,
+                    cx,
+                );
+            });
+            scroll_with_caret_in_view(&mut fixture);
+        }
+        assert_eq!(scroll_with_caret_in_view(&mut fixture), Point::default());
+    }
+
+    #[test]
+    fn edits_keep_the_caret_in_view_of_a_multiline_field() {
+        let mut fixture = BidiInputFixture::new("", 8., 200., true, 1.);
+
+        for line in 0..8 {
+            type_text(&mut fixture, "line\n");
+            let scroll = scroll_with_caret_in_view(&mut fixture);
+            assert_eq!(scroll.x, Pixels::ZERO);
+            assert!(line > 0 || scroll.y == Pixels::ZERO);
+        }
+
+        let scrolled = scroll_with_caret_in_view(&mut fixture);
+        type_text(&mut fixture, "x");
+        assert_eq!(scroll_with_caret_in_view(&mut fixture), scrolled);
+    }
+
+    #[test]
+    fn an_edit_from_outside_does_not_scroll_an_unfocused_field() {
+        let mut fixture = BidiInputFixture::new("", 8., 120., false, 1.);
+        fixture.cx.update(|cx| {
+            fixture.input.update(cx, |state, cx| {
+                state.emplace("much wider than the field", cx);
+            });
+        });
+        fixture.cx.run_until_parked();
+
+        let scroll = fixture
+            .cx
+            .update(|cx| fixture.input.read(cx).layout_data.scroll_bounds.origin);
+        assert_eq!(scroll, Point::default());
     }
 
     #[test]
